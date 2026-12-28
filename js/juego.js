@@ -104,6 +104,11 @@ function pasoCamara() {
   if (Entrada.tiene('zoomMenos')) z /= 1.025;
   J.cam.z = J.zoomPrueba || clamp(z, Math.min(0.45, zoomMapaEntero()), 3.2);   // en los mapas grandes se puede alejar más
   let mx = -a.dx * (devicePixelRatio || 1) / Z(), my = -a.dy * (devicePixelRatio || 1) / Z();
+  const tomate = J.fase === 'control' && J.obj.find(o => o.tipo === 'tomatina' && !o.acabada);
+  if (tomate && (a.dx || a.dy)) {
+    mx = -a.dx * PW / cv.clientWidth / Z();
+    my = -a.dy * PH / cv.clientHeight / Z();
+  }
   const v = 12 / J.cam.z;
   if (Entrada.tiene('camIzq')) mx -= v; if (Entrada.tiene('camDer')) mx += v;
   if (Entrada.tiene('camArr')) my -= v; if (Entrada.tiene('camAba')) my += v;
@@ -112,6 +117,10 @@ function pasoCamara() {
   if (J.manual > 0) J.manual--;
   else { const [tx, ty] = objetivoCamara(); const k = J.foco && J.t - J.foco.t < 110 ? 0.07 : 0.06; J.cam.x = lerp(J.cam.x, tx, k); J.cam.y = lerp(J.cam.y, ty, k); }
   limitaCamara();
+  if (tomate && (a.dx || a.dy)) {
+    tomate.x = J.cam.x; tomate.y = J.cam.y;
+    tomate.vx = tomate.vy = 0;
+  }
   J.temblor = J.temblor > 0.3 ? J.temblor * 0.88 : 0;
 }
 
@@ -382,6 +391,7 @@ function dibujaHeridas(c, d, pose) {
 function dibujaEtiqueta(c) {
   if (c.estado === 'muerto' || c.enviado || c.oculto > 0.5 || c.hundido > 0.3 || (c.invisible && c !== J.actual)) return;
   const [sx, sy] = aPantalla(c.x, c.y - ALTO_CUC - 6);
+  if (sx < -100 * U || sx > PW + 100 * U || sy < -U || sy > PH + 40 * U) return;
   const vida = String(Math.round(c.vidaVista));
   const w = anchoTxt(vida) + 4 * U;
   g.fillStyle = 'rgba(10,6,16,.75)'; g.fillRect(sx - w / 2, sy - 9 * U, w, 9 * U);
@@ -759,6 +769,7 @@ function generaMapa() {
     let tamaño = PARAMS.has('tamano') ? +PARAMS.get('tamano') : normal;
     if (reserva) tamaño = 1.25;
     else if (intento === 1 && !fija && !PARAMS.has('tamano')) tamaño = Math.max(1.24, tamaño);
+    if (Calidad.tele && !PARAMS.has('tamano')) tamaño = Math.min(tamaño, 4096 / MW_BASE);   // las teles no aceleran lienzos de más de 4096
     Terreno.tamaño(tamaño);
     Terreno.genera(esc, intento === 0 ? inicial : Math.floor(azar() * 1e9), {
       evitar: fija ? null : J.ultimaPlantilla, reserva,
@@ -1533,14 +1544,15 @@ function menuArmas(eq) {
 //  Dibujo de la partida
 // ---------------------------------------------------------------------
 function dibujaFondo(esc) {
+  const f = fondoPreparado(esc);
+  const ph = PH * 0.85, wy = aPantalla(0, AGUA_Y)[1];
+  const top = PH - ph + (wy - PH) * 0.3 + PH * 0.06;
+  // el cielo solo hace falta donde no llega la foto (el tercio de arriba de la foto es transparente)
   const gr = g.createLinearGradient(0, 0, 0, PH);
   gr.addColorStop(0, esc.cielo[0]); gr.addColorStop(1, esc.cielo[1]);
-  g.fillStyle = gr; g.fillRect(0, 0, PW, PH);
-  const f = fondoPreparado(esc);
+  g.fillStyle = gr; g.fillRect(0, 0, PW, f ? clamp(Math.ceil(top + ph * 0.36), 0, PH) : PH);
   if (f) {
-    const ph = PH * 0.85, pw = ph * f.width / f.height;
-    const wy = aPantalla(0, AGUA_Y)[1];
-    const top = PH - ph + (wy - PH) * 0.3 + PH * 0.06;
+    const pw = ph * f.width / f.height;
     let x0 = -((J.cam.x * Z() * 0.15) % pw); if (x0 > 0) x0 -= pw;
     g.imageSmoothingEnabled = true;
     for (let x = x0, k = Math.floor(J.cam.x * Z() * 0.15 / pw); x < PW; x += pw, k++) {
@@ -1567,6 +1579,7 @@ function fondoPreparado(esc) {
 }
 function dibujaAgua(esc, delante) {
   const [, wy] = aPantalla(0, AGUA_Y), z = Z();
+  if (wy - 10 * z > PH + 1) return;
   g.fillStyle = delante ? esc.agua[1] : esc.agua[0];
   g.globalAlpha = delante ? 0.75 : 1;
   g.beginPath(); g.moveTo(0, PH);
@@ -1650,12 +1663,14 @@ function dibujaPartida() {
       return;
     }
     txt('PAUSA', PW / 2, PH * 0.07, { tam: 3, col: DEGRADADO.oro, alinea: 'centro', sombra: true });
+    if (Calidad.tele || PARAMS.has('fps')) txt(`${Calidad.fps} FPS · ${PW}×${PH}`, PW - 6 * U, 6 * U, { tam: 0.75, col: '#6a6a8a', alinea: 'der' });
     dibujaOpcionesPausa();
     const lista = {
       teclado: ['FLECHAS: ANDAR Y APUNTAR', 'ESPACIO: DISPARAR (MANTENER = MÁS FUERZA)', 'ENTER: SALTAR · DOS VECES: SALTO ALTO', 'TAB: ARMAS', '+ Y -: ZOOM (TAMBIÉN LA RUEDA DEL RATÓN)', 'W A S D: MOVER LA CÁMARA', 'P: PAUSA · M: MÚSICA'],
+      tele: ['FLECHAS: ANDAR Y APUNTAR', 'OK: SALTAR · DOS VECES: SALTO ALTO', '☰: MIRAR (LAS FLECHAS MUEVEN LA CÁMARA)', 'MIRANDO, ⏪ Y ⏩: ZOOM', '☰ U OK: DEJAR DE MIRAR', '⏯: PAUSA'],
       mando: ['CRUCETA O STICK: ANDAR Y APUNTAR', 'A: DISPARAR (MANTENER = MÁS FUERZA)', 'B: SALTAR · DOS VECES: SALTO ALTO', 'X: ARMAS', 'LB Y RB: ZOOM', 'STICK DERECHO: MOVER LA CÁMARA', 'START: PAUSA'],
       tactil: ['FLECHAS: ANDAR Y APUNTAR', 'DISPARA: MANTENER = MÁS FUERZA', 'SALTA · DOS VECES: SALTO ALTO', 'ARMAS: CAMBIAR DE ARMA', '+ Y -: ZOOM · TAMBIÉN PELLIZCANDO', 'ARRASTRA LA PANTALLA PARA MIRAR', ''],
-    }[Entrada.control];
+    }[PARAMS.has('mando') && Entrada.control === 'teclado' ? 'tele' : Entrada.control];
     // los controles, en dos columnas debajo de las opciones
     lista.filter(Boolean).forEach((l, i) => txt(l, i < 4 ? PW * 0.28 : PW * 0.72, PH * 0.8 + (i % 4) * 8 * U, { tam: 0.75, col: '#9a9aba', alinea: 'centro' }));
   }
@@ -1790,6 +1805,11 @@ function dibujaMarcador() {
   g.fillStyle = J.viento > 0 ? '#4cc9f0' : '#f72585';
   g.fillRect(vx + vw / 2 + Math.min(0, wv), vy, Math.abs(wv), 4 * U);
   g.fillStyle = '#ffffff'; g.fillRect(vx + vw / 2 - U / 2, vy - U, U, 6 * U);
+  if (Entrada.Mirar.activo) {   // modo mirar del mando de la tele
+    const m = 'MIRANDO · ☰ U OK PARA VOLVER', w = anchoTxt(m) + 16 * U;
+    caja(PW / 2 - w / 2, 34 * U, w, 16 * U);
+    txt(m, PW / 2, 38 * U, { col: '#ffe070', alinea: 'centro' });
+  }
   // equipos
   const eqs = J.equipos, bw = 60 * U, bh = 7 * U, total = eqs.length * (bh + 3 * U);
   let y = PH - total - 4 * U;
@@ -1975,7 +1995,8 @@ const RepeticionCercana = {
     const secuencia = centro ? clip.despues : clip.antes;
     if (!centro && secuencia.length === 8) this.reserva.push(secuencia.shift());
     const f = this.reserva.pop() || document.createElement('canvas');
-    const ancho = 480, alto = Math.min(300, Math.max(1, Math.round(ancho * PH / PW)));
+    const ancho = Calidad.tele ? 384 : 480;
+    const alto = Math.min(300, Math.max(1, Math.round(ancho * PH / PW)));
     if (f.width !== ancho || f.height !== alto) { f.width = ancho; f.height = alto; }
 
     const contexto = g, camara = J.cam, temblor = J.temblor;
@@ -2035,7 +2056,8 @@ const Video = {
     let f = this.cuadros[this.pos];
     if (!f) {
       f = document.createElement('canvas');
-      f.width = 480; f.height = Math.min(300, Math.round(480 * PH / PW));
+      f.width = Calidad.tele ? 320 : 480;
+      f.height = Math.min(300, Math.round(f.width * PH / PW));
       this.cuadros[this.pos] = f;
     }
     f.getContext('2d').drawImage(cv, 0, 0, f.width, f.height);
@@ -2471,6 +2493,7 @@ function dibuja() {
 }
 let ultimo = performance.now(), acumulado = 0;
 function bucle(t) {
+  Calidad.mide(t - ultimo, J.pantalla === 'partida' && !J.pausa);
   acumulado += Math.min(100, t - ultimo); ultimo = t;
   let n = 0;
   while (acumulado >= 1000 / 60 && n < 4) { paso(); acumulado -= 1000 / 60; n++; }

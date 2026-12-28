@@ -20,12 +20,42 @@ function tamanoVisible() {
   const H = Math.round(Math.min(vv ? vv.height : Infinity, innerHeight || Infinity, de.clientHeight || Infinity));
   return [W > 0 && W < Infinity ? W : 1280, H > 0 && H < Infinity ? H : 720];
 }
+// En la tele (el Fire Stick va justo) se dibuja a menos resolución y la tele lo agranda.
+// Empieza en 540 y, si pierde fotogramas de forma sostenida, baja a 450 (y se acuerda para la próxima vez).
+// ?res=1080 o ?res=540 lo fija a mano.
+const Calidad = (() => {
+  const q = new URLSearchParams(location.search);   // PARAMS aún no existe aquí
+  const tele = q.has('mando') || /\bAFT|Fire ?TV|Android ?TV|GoogleTV/i.test(navigator.userAgent);
+  const fija = q.has('res');
+  let guardado = 0;
+  try { guardado = Number(localStorage.getItem('cucs_res')); } catch {}
+  const inicial = tele ? (guardado === 450 ? 450 : 540) : 1080;
+  const C = { tele, fija, res: Number(q.get('res')) || inicial, fps: 60 };
+  let muestras = 0, tiempo = 0, rachasLentas = 0;
+  C.mide = (dt, jugando) => {
+    if (!jugando) { muestras = tiempo = rachasLentas = 0; return; }
+    // Un parón aislado al cargar el mapa no debe bajar la calidad de toda la partida.
+    tiempo += Math.min(dt, 100);
+    if (++muestras < 90) return;
+    C.fps = Math.round(1000 * muestras / tiempo);
+    muestras = tiempo = 0;
+    rachasLentas = C.fps < 48 ? rachasLentas + 1 : 0;
+    if (tele && !fija && C.res > 450 && rachasLentas >= 2) {
+      C.res = 450;
+      try { localStorage.setItem('cucs_res', C.res); } catch {}
+      ajustaPantalla();
+    }
+  };
+  return C;
+})();
 function ajustaPantalla() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2), [vw, vh] = tamanoVisible();
   let w = Math.round(vw * dpr), h = Math.round(vh * dpr);
-  const max = 1920 * 1080;                       // más no hace falta y el móvil lo agradece
+  const max = Math.round(Calidad.res * 16 / 9) * Calidad.res;   // más no hace falta y el móvil lo agradece
   if (w * h > max) { const f = Math.sqrt(max / (w * h)); w = Math.round(w * f); h = Math.round(h * f); }
-  cv.width = PW = w; cv.height = PH = h;
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+  PW = w; PH = h;
   cv.style.width = vw + 'px'; cv.style.height = vh + 'px';
   U = Math.max(1, Math.round(Math.min(PW / 480, PH / 270)));
   const t = document.getElementById('tactil'); if (t) { t.style.width = vw + 'px'; t.style.height = vh + 'px'; }
@@ -64,7 +94,7 @@ const TECLAS_ACCION = {
   Space: ['fuego', 'aceptar'], Enter: ['salto', 'aceptar'], NumpadEnter: ['salto', 'aceptar'], Backspace: ['atras'],
   Tab: ['armas'], KeyQ: ['armas'], KeyE: ['armas'], Equal: ['zoomMas'], NumpadAdd: ['zoomMas'], BracketRight: ['zoomMas'],
   Minus: ['zoomMenos'], NumpadSubtract: ['zoomMenos'], Slash: ['zoomMenos'], KeyW: ['camArr'], KeyA: ['camIzq'], KeyS: ['camAba'], KeyD: ['camDer'],
-  KeyX: ['salir'], KeyP: ['pausa'], Escape: ['volver', 'pausa'], KeyM: ['musica'],
+  KeyX: ['salir'], KeyP: ['pausa'], ContextMenu: ['mirar'], Escape: ['volver', 'pausa'], KeyM: ['musica'],
   // mecha de la traca: números en el teclado, y retroceder y avanzar en el mando de la tele
   Digit1: ['mecha1'], Digit2: ['mecha2'], Digit3: ['mecha3'], Digit4: ['mecha4'], Digit5: ['mecha5'],
   Numpad1: ['mecha1'], Numpad2: ['mecha2'], Numpad3: ['mecha3'], Numpad4: ['mecha4'], Numpad5: ['mecha5'],
@@ -122,6 +152,7 @@ const Entrada = (() => {
     for (const c of teclasToque) (TECLAS_ACCION[c] || []).forEach(a => pulsadasToque.add(a));
     teclasToque.clear();
     mandos(v);
+    const quitadas = mirar(v);
     nuevas.clear();
     for (const a of toques) nuevas.add(a);
     for (const a of pulsadasToque) nuevas.add(a);
@@ -130,13 +161,36 @@ const Entrada = (() => {
     ahora.clear(); for (const a of v) ahora.add(a);
     for (const a of toques) ahora.add(a);
     antes = v;
+    for (const a of quitadas) antes.add(a);   // lo que se sigue pulsando al salir de mirar no cuenta como pulsación nueva
+  }
+  // Modo mirar (botón ☰ del mando de la tele): las flechas mueven la cámara, avanzar y retroceder hacen zoom
+  const Mirar = { activo: false, de: null };
+  const CAMBIO_MIRAR = { izq: 'camIzq', der: 'camDer', arr: 'camArr', aba: 'camAba', mechaMenos: 'zoomMenos', mechaMas: 'zoomMas' };
+  const puedeMirar = () => typeof J !== 'undefined' && J.pantalla === 'partida' && !J.pausa && !J.menuArmas && !J.cursor && J.actual;
+  function sal() { Mirar.activo = false; Mirar.de = null; if (typeof J !== 'undefined') J.manual = 0; }
+  function alterna() {
+    if (Mirar.activo) { sal(); return; }
+    if (!puedeMirar()) return;
+    Mirar.activo = true; Mirar.de = J.actual;
+    if (typeof SONIDO !== 'undefined' && SONIDO.menu) SONIDO.menu();
+  }
+  function mirar(v) {
+    const quitadas = new Set();
+    if (v.has('mirar') && !antes.has('mirar')) alterna();
+    if (Mirar.activo && (!puedeMirar() || J.actual !== Mirar.de)) sal();
+    if (!Mirar.activo) return quitadas;
+    J.manual = 150;   // la cámara no vuelve sola mientras se mira
+    if (['salto', 'aceptar', 'fuego'].some(a => v.has(a) && !antes.has(a))) sal();   // OK también sale
+    for (const a of ['salto', 'aceptar', 'fuego', 'armas', 'atras']) if (v.delete(a)) quitadas.add(a);
+    for (const [a, b] of Object.entries(CAMBIO_MIRAR)) if (v.delete(a)) { quitadas.add(a); v.add(b); }
+    return quitadas;
   }
   return {
     actualiza, usa,
     usaTeclado() { usa('teclado'); },
     tiene: a => ahora.has(a), pulsa: a => nuevas.has(a),
     limpia() { nuevas.clear(); },
-    tactil, toques, pan,
+    tactil, toques, pan, Mirar, alternaMirar: alterna,
     get control() { return ultimo === 'tactil' || (Tactil.visible && ultimo !== 'mando') ? 'tactil' : (ultimo === 'mando' || hayMando) ? 'mando' : 'teclado'; },
   };
 })();
@@ -237,8 +291,13 @@ const Tactil = (() => {
 const Arrastre = (() => {
   const dedos = new Map();
   let dx = 0, dy = 0, zoom = 1, distAntes = 0;
-  cv.addEventListener('pointerdown', e => { dedos.set(e.pointerId, { x: e.clientX, y: e.clientY }); try { cv.setPointerCapture(e.pointerId); } catch (_) {} });
+  cv.addEventListener('pointerdown', e => {
+    try { cv.setPointerCapture(e.pointerId); } catch (_) {}
+    if (tomaTomate(e)) return;
+    dedos.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  });
   cv.addEventListener('pointermove', e => {
+    if (gestoTomate(e)) return;
     const d = dedos.get(e.pointerId); if (!d) return;
     if (dedos.size === 1) { dx += e.clientX - d.x; dy += e.clientY - d.y; }
     d.x = e.clientX; d.y = e.clientY;
@@ -248,8 +307,8 @@ const Arrastre = (() => {
       distAntes = dist;
     }
   });
-  const fin = e => { dedos.delete(e.pointerId); distAntes = 0; };
-  cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
+  const fin = e => { if (!gestoTomate(e) && dedos.delete(e.pointerId)) distAntes = 0; };
+  cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin); cv.addEventListener('lostpointercapture', fin);
   cv.addEventListener('wheel', e => { e.preventDefault(); zoom *= e.deltaY < 0 ? 1.1 : 1 / 1.1; }, { passive: false });
   return { toma() { const r = { dx, dy, zoom }; dx = dy = 0; zoom = 1; return r; } };
 })();

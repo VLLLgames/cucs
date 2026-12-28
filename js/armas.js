@@ -31,7 +31,12 @@ const ARMA = Object.fromEntries(ARMAS.map(a => [a.id, a]));
 // ---------------------------------------------------------------------
 //  Partículas (en el mundo)
 // ---------------------------------------------------------------------
-function particula(p) { J.part.push({ vx: 0, vy: 0, t: 0, vida: 40, r: 3, g: 0, ...p }); }
+let particulasTele = 0;
+function particula(p) {
+  // en la tele, la mitad del humo y del fuego: son círculos grandes y transparentes, lo que más le cuesta pintar
+  if (Calidad.tele && (p.tipo === 'humo' || p.tipo === 'fuego') && (particulasTele++ & 1)) return;
+  J.part.push({ vx: 0, vy: 0, t: 0, vida: 40, r: 3, g: 0, ...p });
+}
 function pasoParticulas() {
   for (const p of J.part) {
     if (p.cara) {
@@ -45,8 +50,12 @@ function pasoParticulas() {
     if (p.tipo === 'tierra' && p.y > AGUA_Y) p.t = p.vida;
     if ((p.tipo === 'tierra' || p.tipo === 'chispa' || p.tipo === 'gota' || p.tipo === 'sangre') && p.g && Terreno.solido(p.x, p.y)) { p.vx *= -0.3; p.vy *= -0.3; p.g = 0; p.vida = Math.min(p.vida, p.t + 25); }
   }
-  J.part = J.part.filter(p => p.t < p.vida);
-  if (J.part.length > 900) J.part.splice(0, J.part.length - 900);
+  // Compactar sin crear un array en cada paso. En TV conservamos primero los efectos recientes.
+  const limite = Calidad.tele ? 320 : 900;
+  let vivos = 0;
+  for (const p of J.part) if (p.t < p.vida) J.part[vivos++] = p;
+  if (vivos > limite) J.part.copyWithin(0, vivos - limite, vivos);
+  J.part.length = Math.min(vivos, limite);
 }
 function dibujaParticulas() {
   for (const p of J.part) {
@@ -70,7 +79,7 @@ function dibujaParticulas() {
         g.beginPath(); g.ellipse(largo * 0.45, -r * 0.28, r * 0.27, r * 0.13, 0, 0, Math.PI * 2); g.fill();
       }
       g.restore();
-    } else if (p.tipo === 'tierra' || p.tipo === 'corcho') g.fillRect(x - r, y - r, r * 2, r * 2);
+    } else if (p.tipo === 'tierra' || p.tipo === 'corcho' || (Calidad.tele && p.tipo === 'chispa' && r <= 2)) g.fillRect(x - r, y - r, r * 2, r * 2);
     else if (p.tipo === 'corazon') corazon(x, y, r, p.col);
     else { g.beginPath(); g.arc(x, y, Math.max(0.8, r), 0, Math.PI * 2); g.fill(); }
   }
@@ -163,12 +172,23 @@ function explota(x, y, r, dano, op = {}) {
   for (const o of J.obj) if (o.fisica) o.suelo = false;
 }
 function palmeraCoet(x, y) {
-  explota(x, y, 34, 40, { texto: '¡PALMERA!' });
+  // como mucho 50 a cada cuc entre la explosión y las chispas, pero puede pillar a varios
+  const tope = { porCuc: new Map(), maximo: 50 };
+  explota(x, y, 34, 70, { texto: '¡PALMERA!', dañoCompartido: tope });
   J.destellos.push({ x, y, r: 70, t: 0 });
+  const quemas = new Map();   // y las chispas queman como mucho 2 veces a cada uno
   for (let k = 0; k < 22; k++) {
     const a = -Math.PI / 2 + (k / 21 - 0.5) * 2.8 + rnd(-0.1, 0.1), v = rnd(2.6, 4.6);
-    J.obj.push({ tipo: 'chispazo', x, y: y - 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: 0, activo: true, quemados: [], col: pick(['#fff6c2', '#ffd23f', '#ff9f1c']) });
+    J.obj.push({ tipo: 'chispazo', x, y: y - 6, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: 0, activo: true, quemados: [], quemas, tope, col: pick(['#fff6c2', '#ffd23f', '#ff9f1c']) });
   }
+}
+// la chispa quema 5 a c, si a c le queda tope en esta palmera (2 quemaduras y 50 en total con la explosión)
+function quemaChispa(o, c) {
+  if (!o.quemas) { daña(c, 5); return true; }
+  const n = o.quemas.get(c) || 0, previo = o.tope.porCuc.get(c) || 0, d = Math.min(5, o.tope.maximo - previo);
+  if (n >= 2 || d <= 0) return false;
+  o.quemas.set(c, n + 1);
+  const antes = c.vida; daña(c, d); o.tope.porCuc.set(c, previo + Math.max(0, antes - c.vida)); return true;
 }
 function chapuzon(x, r = 20) {
   for (let i = 0; i < 14 + r / 2; i++) particula({ tipo: 'gota', x: x + rnd(-8, 8), y: AGUA_Y, vx: rnd(-2, 2), vy: rnd(-6, -2), g: G, r: rnd(1.5, 3), vida: 50, col: pick(['#bfefff', '#8fd8f0', '#ffffff']) });
@@ -455,11 +475,11 @@ const OBJETOS = {
       if (o.y > AGUA_Y) { o.muerto = true; return; }
       if (o.t % 2 === 0) particula({ tipo: 'chispa', x: o.x, y: o.y, vx: rnd(-0.3, 0.3), vy: rnd(-0.2, 0.4), r: rnd(0.8, 1.4), vida: 14, col: o.col });
       const v = cucEn(o.x, o.y, 4);
-      if (v && !o.quemados.includes(v)) { o.quemados.push(v); daña(v, 5); rotulo('¡QUEMA!', v.x, v.y - ALTO_CUC - 24, { col: '#ffb000', vida: 30 }); }
+      if (v && !o.quemados.includes(v) && quemaChispa(o, v)) { o.quemados.push(v); rotulo('¡QUEMA!', v.x, v.y - ALTO_CUC - 24, { col: '#ffb000', vida: 30 }); }
       if (Terreno.solido(o.x, o.y)) {
         Terreno.agujero(o.x, o.y, 6);
         for (let i = 0; i < 4; i++) particula({ tipo: 'fuego', x: o.x, y: o.y - 3, vx: rnd(-0.5, 0.5), vy: rnd(-1.2, -0.3), r: rnd(2, 4), vida: rnd(14, 24) });
-        for (const c of J.cucs) if (vivo(c) && !c.invisible && !o.quemados.includes(c) && Math.hypot(c.x - o.x, c.y - 10 - o.y) < 22) { o.quemados.push(c); daña(c, 5); }
+        for (const c of J.cucs) if (vivo(c) && !c.invisible && !o.quemados.includes(c) && Math.hypot(c.x - o.x, c.y - 10 - o.y) < 22 && quemaChispa(o, c)) o.quemados.push(c);
         if (o.t % 7 === 0) chasquido(0.05, 0.1, 2500, null, null, 'bandpass');
         o.muerto = true;
       }

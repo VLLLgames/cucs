@@ -85,6 +85,40 @@ function relievePorAlturas(tipo, azar) {
   return { plataformas, puentes, alturas };
 }
 
+// "Lima" una máscara de tierra (1) y aire (0) de w x h:
+//  - cierre (crece y vuelve a encoger) de radio 'cierra': rellena muescas y rendijas pequeñas;
+//  - apertura (encoge y vuelve a crecer) de radio 'abre': quita picos, salientes y viseras más finos que
+//    unos 2*abre píxeles y redondea las esquinas, que es donde se enganchaban los cucs.
+// Alterna cruz y cuadrado en cada paso, así la forma que lima es un octágono (casi un círculo)
+// y no deja esquinas cuadradas. Fuera de los bordes repite el píxel del borde.
+function limaMascara(src, w, h, abre, cierra) {
+  let a = Uint8Array.from(src), b = new Uint8Array(w * h);
+  const paso = (crece, cruz) => {
+    for (let y = 0; y < h; y++) {
+      const f = y * w, fa = (y > 0 ? y - 1 : y) * w, fb = (y < h - 1 ? y + 1 : y) * w;
+      for (let x = 0; x < w; x++) {
+        const xi = x > 0 ? x - 1 : x, xd = x < w - 1 ? x + 1 : x;
+        let v;
+        if (crece) {
+          v = a[f + x] | a[fa + x] | a[fb + x] | a[f + xi] | a[f + xd];
+          if (!cruz) v |= a[fa + xi] | a[fa + xd] | a[fb + xi] | a[fb + xd];
+        } else {
+          v = a[f + x] & a[fa + x] & a[fb + x] & a[f + xi] & a[f + xd];
+          if (!cruz) v &= a[fa + xi] & a[fa + xd] & a[fb + xi] & a[fb + xd];
+        }
+        b[f + x] = v;
+      }
+    }
+    const t = a; a = b; b = t;
+  };
+  // primero el cierre (si no, la apertura redondea la boca de las muescas y ya no se rellenan)
+  for (let i = 0; i < cierra; i++) paso(true, i % 2 === 0);
+  for (let i = 0; i < cierra; i++) paso(false, i % 2 === 0);
+  for (let i = 0; i < abre; i++) paso(false, i % 2 === 0);
+  for (let i = 0; i < abre; i++) paso(true, i % 2 === 0);
+  return a;
+}
+
 const Terreno = {
   mascara: new Uint8Array(MW * MH),
   lienzo: null, g: null, esc: null, fondo: null,
@@ -431,6 +465,8 @@ const Terreno = {
       }
     }
     this.puentes = puentes.length;
+    // una pasada suave de lima a todo el mapa: fuera los piquitos y las rendijas del relieve generado
+    m.set(limaMascara(m, MW, MH, 2, 1));
     this.quitaMigas();
     this.pinta(fbm, ruido);
     for (const e of this.enormes) {
@@ -676,7 +712,50 @@ const Terreno = {
       const x0 = Math.max(0, Math.ceil(x - w)), x1 = Math.min(MW - 1, Math.floor(x + w));
       m.fill(0, yy * MW + x0, yy * MW + x1 + 1);
     }
-    this.quitaMiguitas(x - r - 4, y - r - 4, x + r + 4, y + r + 4);
+    // lima el borde del agujero: los picos que quedan entre dos explosiones y las viseras sueltas
+    this.lima(x - r - 8, y - r - 8, x + r + 8, y + r + 8);
+    this.quitaMiguitas(x - r - 10, y - r - 10, x + r + 10, y + r + 10);
+  },
+
+  // Lima la tierra del rectángulo (xa, ya)-(xb, yb) con limaMascara y deja el dibujo igual que la máscara:
+  // lo que se quita se borra del lienzo y lo que se rellena se pinta con el color de la tierra de al lado
+  lima(xa, ya, xb, yb, abre = 3, cierra = 2) {
+    const ix0 = Math.max(0, Math.floor(xa)), iy0 = Math.max(0, Math.floor(ya));
+    const ix1 = Math.min(MW - 1, Math.ceil(xb)), iy1 = Math.min(MH - 1, Math.ceil(yb));
+    if (ix1 < ix0 || iy1 < iy0) return;
+    // se lima un poco más grande de lo que se cambia, para que el borde de la zona no se note
+    const P = 2 * (abre + cierra) + 2, X0 = ix0 - P, Y0 = iy0 - P;
+    const w = ix1 - ix0 + 1 + 2 * P, h = iy1 - iy0 + 1 + 2 * P;
+    const antes = new Uint8Array(w * h);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) antes[j * w + i] = this.solido(X0 + i, Y0 + j) ? 1 : 0;
+    const despues = limaMascara(antes, w, h, abre, cierra);
+    const m = this.mascara, cambios = [];
+    for (let y = iy0; y <= iy1; y++) for (let x = ix0; x <= ix1; x++) {
+      const b = (y - Y0) * w + (x - X0);
+      if (antes[b] !== despues[b]) cambios.push(x, y, despues[b]);
+    }
+    if (!cambios.length) return;
+    const g = this.g, iw = ix1 - ix0 + 1, ih = iy1 - iy0 + 1;
+    const img = g ? g.getImageData(ix0, iy0, iw, ih) : null, d = img && img.data, orig = d && d.slice();
+    const tierra = (this.esc?.capas?.tierra?.[0] || '#6b4a2f').match(/\w\w/g).map(v => parseInt(v, 16));
+    for (let k = 0; k < cambios.length; k += 3) {
+      const x = cambios[k], y = cambios[k + 1], v = cambios[k + 2];
+      m[y * MW + x] = v;
+      if (!d) continue;
+      const i = ((y - iy0) * iw + (x - ix0)) * 4;
+      if (!v) { d[i + 3] = 0; continue; }
+      // color de la tierra más cercana que ya estaba (si no hay, el de la capa de tierra)
+      let c = null;
+      for (let r = 1; r <= 4 && !c; r++) for (let dy = -r; dy <= r && !c; dy++) for (let dx = -r; dx <= r && !c; dx++) {
+        const xx = x + dx - ix0, yy = y + dy - iy0;
+        if (xx < 0 || yy < 0 || xx >= iw || yy >= ih) continue;
+        const q = (yy * iw + xx) * 4;
+        if (orig[q + 3] > 200 && antes[(y + dy - Y0) * w + (x + dx - X0)]) c = [orig[q], orig[q + 1], orig[q + 2]];
+      }
+      c = c || tierra;
+      d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255;
+    }
+    g && g.putImageData(img, ix0, iy0);
   },
 
   // Tras un agujero: los trocitos sueltos que quedan en el borde (menos de MIGA píxeles) desaparecen,
@@ -714,7 +793,8 @@ const Terreno = {
     const m = this.mascara, x0 = Math.max(0, x), x1 = Math.min(MW, x + w);
     if (x1 <= x0) return;
     for (let yy = Math.max(0, y); yy < Math.min(MH, y + h); yy++) m.fill(0, yy * MW + x0, yy * MW + x1);
-    this.quitaMiguitas(x - 4, y - 4, x + w + 4, y + h + 4);
+    this.lima(x - 8, y - 8, x + w + 8, y + h + 8);
+    this.quitaMiguitas(x - 10, y - 10, x + w + 10, y + h + 10);
   },
 
   // Pone tierra nueva (palés): dibujo + máscara a partir del canal alfa

@@ -32,6 +32,41 @@ function pintaTomate(x, y, tam, rot = 0) {
   g.restore();
 }
 
+// En móvil, arrastrar el tomate coloca la mira y soltarlo dispara.
+// Los demás dedos siguen disponibles para desplazar el mapa y hacer zoom.
+function apuntaTomate(e, o) {
+  const rect = cv.getBoundingClientRect();
+  const x = (e.clientX - rect.left) * PW / rect.width;
+  const y = (e.clientY - rect.top) * PH / rect.height;
+  o.mx = clamp(J.cam.x + (x - PW / 2) / Z(), 0, MW);
+  o.my = clamp(J.cam.y + (y - PH / 2) / Z(), 0, AGUA_Y);
+}
+
+function tomaTomate(e) {
+  if (e.pointerType !== 'touch' || J.pantalla !== 'partida' || J.pausa || J.fase !== 'control') return false;
+  const o = J.obj.find(obj => obj.tipo === 'tomatina' && obj.lista && !obj.acabada);
+  if (!o || o.dedo != null || o.soltar) return false;
+  const rect = cv.getBoundingClientRect();
+  const radio = rect.height * TOMATE_MANO * 0.65;
+  if (Math.hypot(e.clientX - rect.left - rect.width / 2, e.clientY - rect.bottom + radio * 0.85) > radio) return false;
+  o.dedo = e.pointerId;
+  o.inicioToque = { x: e.clientX, y: e.clientY };
+  return true;
+}
+
+function gestoTomate(e) {
+  if (e.pointerType !== 'touch' || J.pantalla !== 'partida') return false;
+  const o = J.obj.find(obj => obj.tipo === 'tomatina' && obj.dedo === e.pointerId);
+  if (!o) return false;
+  const cancela = J.pausa || e.type === 'pointercancel' || e.type === 'lostpointercapture';
+  if (!cancela) apuntaTomate(e, o);
+  if (cancela || e.type === 'pointerup') {
+    o.dedo = null;
+    o.soltar = !cancela && Math.hypot(e.clientX - o.inicioToque.x, e.clientY - o.inicioToque.y) > 8;
+  }
+  return true;
+}
+
 Object.assign(OBJETOS, {
   tomatina: {
     paso(o) {
@@ -56,9 +91,10 @@ Object.assign(OBJETOS, {
         o.mx = lerp(o.mx, J.cam.x, 0.25); o.my = lerp(o.my, J.cam.y, 0.25);
         if (Math.hypot(o.mx - J.cam.x, o.my - J.cam.y) * Z() < 7 * U) o.lista = true;
       }
-      if (o.lista) { o.mx = J.cam.x; o.my = J.cam.y; }
+      if (o.lista && o.dedo == null && !o.soltar) { o.mx = J.cam.x; o.my = J.cam.y; }
       // disparar: el tomate va hacia donde está la mira
-      if (Entrada.pulsa('fuego') && o.lista && o.espera === 0 && o.quedan > 0 && o.t > 15) {
+      if ((o.soltar || (Entrada.pulsa('fuego') && o.t > 15)) && o.lista && o.espera === 0 && o.quedan > 0) {
+        o.soltar = false; o.dedo = null;
         o.quedan--; o.espera = TOMATE_VUELO + 8; o.lista = false; o.clavada = TOMATE_VUELO + TOMATE_MIRA_ESPERA;
         J.obj.push({ tipo: 'tomatazo', tx: o.mx, ty: o.my, t: 0, rot: rnd(-0.5, 0.5), activo: true });
         tono(500, 200, 0.15, 'triangle', 0.06); chasquido(0.08, 0.15, 600);
@@ -74,7 +110,9 @@ Object.assign(OBJETOS, {
       g.strokeStyle = 'rgba(20,12,24,.7)'; g.lineWidth = 2 * U; mira();
       g.strokeStyle = o.lista ? '#ff3a2a' : '#c8b8b8'; g.lineWidth = U; mira();   // gris: todavía no se puede tirar
       // el tomate en la mano, abajo: al tirarlo baja y vuelve a subir el siguiente
-      if (o.quedan > 0) {
+      if (o.dedo != null) {
+        pintaTomate(cx, cy + r * 2.8, r * 2);
+      } else if (o.quedan > 0) {
         const tam = PH * TOMATE_MANO, baja = o.espera / (TOMATE_VUELO + 8);
         pintaTomate(PW / 2, PH - tam * 0.55 + baja * tam + Math.sin(o.t / 9) * 3 * U, tam, Math.sin(o.t / 23) * 0.08);
       }
